@@ -7,6 +7,7 @@ import { ManifestError } from '../core/manifest.js';
 import { findImporters } from '../core/import-policy.js';
 import {
   cleanHold,
+  controlSpecs,
   jobFlags,
   jobsPlan,
   jobsRefused,
@@ -18,6 +19,7 @@ import {
   EXCLUDE_ALL_ENV,
   EXCLUDE_ENV,
   judgeSelfcheck,
+  MEASURE_ENV,
   planControls,
   quickCaveat,
   quickRefused,
@@ -215,7 +217,8 @@ async function runAtOnce(
   jobs: number,
   runner: Runner,
   executable: string,
-  args: string[]
+  args: string[],
+  envOf: (gate: LoadedManifest['gates'][number]) => Record<string, string>
 ): Promise<Map<LoadedManifest['gates'][number], Ended>> {
   const results = new Map<LoadedManifest['gates'][number], Ended>();
   let root: string;
@@ -254,13 +257,12 @@ async function runAtOnce(
   });
   const line = async (dir: string): Promise<void> => {
     for (let gate = queue.shift(); gate !== undefined; gate = queue.shift()) {
-      const spec = gate.spec as string;
       results.set(
         gate,
         await new Promise((resolve) => {
           const child = spawn(executable, [...args, ...jobFlags(runner, dir), ...workers], {
             cwd: manifest.dir,
-            env: { ...process.env, [EXCLUDE_ENV]: spec, [EXCLUDE_ALL_ENV]: '', [TOUCH_ENV]: '' },
+            env: { ...process.env, ...envOf(gate), [TOUCH_ENV]: '' },
             shell: process.platform === 'win32',
           });
           let stdout = '';
@@ -334,16 +336,21 @@ export async function runSelfcheck(
   const [program, ...args] = command as [string, ...string[]];
   const executable = findLocalBin(manifest.dir, program) ?? program;
 
-  // The three variables are always set, so that one inherited from the caller cannot leak in.
-  const runGate = (env: { exclude?: string; excludeAll?: string[]; touchDir?: string }) =>
+  // The four variables are always set, so that one inherited from the caller cannot leak in.
+  const selecting = (env: { exclude?: string; excludeAll?: string[]; measure?: string }) => ({
+    [EXCLUDE_ENV]: env.exclude ?? '',
+    [EXCLUDE_ALL_ENV]: env.excludeAll === undefined ? '' : JSON.stringify(env.excludeAll),
+    [MEASURE_ENV]: env.measure ?? '',
+  });
+  const runGate = (env: {
+    exclude?: string;
+    excludeAll?: string[];
+    measure?: string;
+    touchDir?: string;
+  }) =>
     spawnSync(executable, args, {
       cwd: manifest.dir,
-      env: {
-        ...process.env,
-        [EXCLUDE_ENV]: env.exclude ?? '',
-        [EXCLUDE_ALL_ENV]: env.excludeAll === undefined ? '' : JSON.stringify(env.excludeAll),
-        [TOUCH_ENV]: env.touchDir ?? '',
-      },
+      env: { ...process.env, ...selecting(env), [TOUCH_ENV]: env.touchDir ?? '' },
       encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,
       shell: process.platform === 'win32',
@@ -361,6 +368,54 @@ export async function runSelfcheck(
   // Controls that held in the run they shared (see planControls): gate path → exit code.
   const heldTogether = new Map<string, number | null>();
   const single = targets.filter((gate) => gate.spec !== null && gate.existingSpecs.length === 1);
+
+  // What the gate config and every spec load, as far as their text shows; null when it is not
+  // known. Only with a gate config that uses the helper: one put together otherwise may run
+  // setup files that cannot be seen from here.
+  const configFile = gateConfigFile(args);
+  const configText = gateConfigSource(manifest, args);
+  let graph: ReturnType<typeof loadedFiles> | null = null;
+  if (
+    configFile !== null &&
+    single.length > 0 &&
+    ['createJestGatesConfig', 'createVitestGatesConfig'].some(
+      (helper) => configText?.includes(helper) === true
+    )
+  ) {
+    try {
+      graph = loadedFiles(manifest, configFile);
+    } catch {
+      // A file cannot be read: every control runs every spec but its own.
+    }
+  }
+  const allSpecs = [
+    ...new Set(manifest.gates.flatMap((gate) => (gate.spec === null ? [] : [gate.spec]))),
+  ];
+  // The specs each control runs (see controlSpecs): gate path → specs. A control that is not
+  // in it runs every spec but its own.
+  const narrowed = new Map<string, string[]>();
+  for (const gate of graph === null ? [] : single) {
+    const specs = controlSpecs({
+      gate: gate.path,
+      spec: gate.spec as string,
+      ...(graph as NonNullable<typeof graph>),
+    });
+    if (specs !== null) {
+      narrowed.set(gate.path, specs);
+    }
+  }
+  // What tells the gate run of a control which specs to run and which gates to measure.
+  const controlEnv = (gate: LoadedManifest['gates'][number]) => {
+    const spec = gate.spec as string;
+    const only = narrowed.get(gate.path);
+    return only === undefined
+      ? { exclude: spec }
+      : {
+          exclude: spec,
+          excludeAll: allSpecs.filter((other) => other !== spec && !only.includes(other)),
+          measure: gate.path,
+        };
+  };
   if (selection.quick === true && single.length >= 3) {
     const configSource = gateConfigSource(manifest, args);
     const shared =
@@ -401,7 +456,7 @@ export async function runSelfcheck(
       // The files are read only when nothing else stands against it.
       const plan = jobsPlan({
         gates: waiting.map((gate) => ({ path: gate.path, spec: gate.spec as string })),
-        ...loadedFiles(manifest, gateConfigFile(args)),
+        ...(graph ?? loadedFiles(manifest, configFile)),
         trusted:
           manifest.settings.importMode === 'allowlist'
             ? manifest.settings.importAllow.flatMap((rule) =>
@@ -426,7 +481,15 @@ export async function runSelfcheck(
           realPath(manifest.dir),
           ...manifest.gates.flatMap((gate) => [gate.path, gate.spec as string]),
         ].sort((left, right) => right.length - left.length);
-        const results = await runAtOnce(manifest, atOnce, jobs, known.runner, executable, args);
+        const results = await runAtOnce(
+          manifest,
+          atOnce,
+          jobs,
+          known.runner,
+          executable,
+          args,
+          (gate) => selecting(controlEnv(gate))
+        );
         if (results.size === 0) {
           io.out(
             `test-gates selfcheck: one negative control at a time (no directory for the runs next to others could be made in ${os.tmpdir()})`
@@ -439,7 +502,7 @@ export async function runSelfcheck(
             signal: result.signal,
             output,
             runner: known.runner,
-            specs,
+            specs: narrowed.get(gate.path)?.length ?? specs,
             gatePath: gate.path,
             others: manifest.gates
               .map((other) => other.path)
@@ -479,7 +542,7 @@ export async function runSelfcheck(
     }
     // On its own, with nothing else running: also every control that did not hold cleanly
     // next to others. This result counts.
-    const result = runGate({ exclude: gate.spec });
+    const result = runGate(controlEnv(gate));
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
     const reason = judge(result, gate.path);
     if (reason === null) {

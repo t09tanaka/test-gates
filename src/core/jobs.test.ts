@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cleanHold,
+  controlSpecs,
   jobFlags,
   jobsPlan,
   jobsRefused,
@@ -807,6 +808,36 @@ describe('cleanHold', () => {
     });
   const jest = (output: string) => clean({ runner: 'jest', output });
 
+  it('takes a control that ran no spec file when its run says so and sums nothing up', () => {
+    const none = (runner: 'jest' | 'vitest', output: string) => clean({ runner, output, specs: 0 });
+    const JEST_NONE = 'No tests found, exiting with code 0\n';
+    const VITEST_NONE = 'No test files found, exiting with code 0\n';
+    expect(none('jest', `${JEST_NONE}${JEST_LINE}\n`)).toBe(true);
+    expect(none('vitest', `\n${VITEST_NONE}\ninclude: x\n${VITEST_LINE}\n`)).toBe(true);
+    // in colour
+    expect(none('jest', `\u001b[2m${JEST_NONE}\u001b[22m${JEST_LINE}\n`)).toBe(true);
+    // the line of the other runner, or none at all
+    expect(none('jest', `${VITEST_NONE}${JEST_LINE}\n`)).toBe(false);
+    expect(none('vitest', `${JEST_NONE}${VITEST_LINE}\n`)).toBe(false);
+    expect(none('jest', `${JEST_LINE}\n`)).toBe(false);
+    // a run that did sum something up
+    expect(none('jest', `${JEST_NONE}${JEST_SUM}${JEST_LINE}\n`)).toBe(false);
+    expect(none('jest', `${JEST_NONE}Tests:       0 total\n${JEST_LINE}\n`)).toBe(false);
+    expect(none('vitest', `${VITEST_NONE}${VITEST_SUM}${VITEST_LINE}\n`)).toBe(false);
+    expect(none('vitest', `${VITEST_NONE} Test Files  0 passed (0)\n${VITEST_LINE}\n`)).toBe(false);
+    // and the rest is asked as of any run
+    expect(none('jest', `${JEST_NONE}${JEST_LINE}\nJest: "/work/app/src/tax.ts" threshold\n`)).toBe(
+      false
+    );
+    expect(none('jest', `${JEST_NONE}${JEST_LINE}\nworker crashed\n`)).toBe(false);
+    expect(
+      clean({ runner: 'jest', specs: 0, output: `${JEST_NONE}${JEST_LINE}\n`, held: false })
+    ).toBe(false);
+    expect(
+      clean({ runner: 'jest', specs: 0, output: `${JEST_NONE}${JEST_LINE}\n`, signal: 'SIGKILL' })
+    ).toBe(false);
+  });
+
   it('takes a control that held and whose run says that everything else passed', () => {
     expect(clean()).toBe(true);
     expect(jest(`PASS src/tax.spec.ts\n${JEST_LINE}\n${JEST_SUM}Ran all test suites.\n`)).toBe(
@@ -991,5 +1022,84 @@ describe('cleanHold', () => {
     // fewer cells than the table has: a line of something else
     expect(row(' errors.ts |     100 |      100 | 100')).toBe(false);
     expect(row(' Test Files  1 failed | 3 passed (4)')).toBe(false);
+  });
+});
+
+describe('controlSpecs', () => {
+  const at = (path: string, source = ''): LoadedFile => ({ path, source, imports: [] });
+  const files = [
+    at('src/fee.ts'),
+    at('src/fee.spec.ts'),
+    at('src/tax.ts'),
+    at('src/tax.spec.ts'),
+    at('src/age.ts'),
+    at('src/age.spec.ts'),
+    at('test/setup.ts'),
+    at('src/load.ts', 'const load = (name) => require(name);'),
+  ];
+  const root = (spec: string | null, loaded: string[], lost: string | null = null) => ({
+    spec,
+    files: loaded,
+    lost,
+  });
+  const own = [
+    root(null, []),
+    root('src/fee.spec.ts', ['src/fee.spec.ts', 'src/fee.ts']),
+    root('src/tax.spec.ts', ['src/tax.spec.ts', 'src/tax.ts']),
+    root('src/age.spec.ts', ['src/age.spec.ts', 'src/age.ts']),
+  ];
+  const specs = (roots: Parameters<typeof controlSpecs>[0]['roots'], gate = 'src/fee.ts') =>
+    controlSpecs({
+      gate,
+      spec: gate.replace(/^\.\//, '').replace('.ts', '.spec.ts'),
+      files,
+      roots,
+    });
+
+  it('runs no spec when only the gate’s own spec loads it', () => {
+    expect(specs(own)).toEqual([]);
+  });
+
+  it('runs the specs that load the gate, directly or through other files, in their order', () => {
+    const roots = [
+      root(null, ['test/setup.ts']),
+      root('src/fee.spec.ts', ['src/fee.spec.ts', 'src/fee.ts']),
+      root('src/tax.spec.ts', ['src/tax.spec.ts', 'src/tax.ts', 'src/age.ts', 'src/fee.ts']),
+      root('src/age.spec.ts', ['src/age.spec.ts', 'src/age.ts', 'src/fee.ts']),
+    ];
+    expect(specs(roots)).toEqual(['src/tax.spec.ts', 'src/age.spec.ts']);
+    expect(specs(roots, 'src/age.ts')).toEqual(['src/tax.spec.ts']);
+    expect(specs(roots, 'src/tax.ts')).toEqual([]);
+  });
+
+  it('finds a gate written with ./', () => {
+    const roots = [...own, root('src/x.spec.ts', ['src/x.spec.ts', 'src/fee.ts'])];
+    expect(specs(roots, './src/fee.ts')).toEqual(['src/x.spec.ts']);
+  });
+
+  it('runs a spec whose imports cannot all be followed', () => {
+    const roots = [...own.slice(0, 3), root('src/age.spec.ts', ['src/age.spec.ts'], '@x/y')];
+    expect(specs(roots)).toEqual(['src/age.spec.ts']);
+  });
+
+  it('runs a spec among whose files one loads a module whose name is computed', () => {
+    const roots = [...own.slice(0, 3), root('src/age.spec.ts', ['src/age.spec.ts', 'src/load.ts'])];
+    expect(specs(roots)).toEqual(['src/age.spec.ts']);
+  });
+
+  it('runs a spec one of whose files is not known', () => {
+    const roots = [...own.slice(0, 3), root('src/age.spec.ts', ['src/age.spec.ts', 'src/gone.ts'])];
+    expect(specs(roots)).toEqual(['src/age.spec.ts']);
+  });
+
+  it('runs every spec when what the gate config names loads the gate or may load it', () => {
+    expect(specs([root(null, ['test/setup.ts', 'src/fee.ts']), ...own.slice(1)])).toBeNull();
+    expect(specs([root(null, ['test/setup.ts'], './x'), ...own.slice(1)])).toBeNull();
+    expect(specs([root(null, ['src/load.ts']), ...own.slice(1)])).toBeNull();
+    expect(specs([root(null, ['src/gone.ts']), ...own.slice(1)])).toBeNull();
+  });
+
+  it('does not run every spec for what the gate config names that loads another gate', () => {
+    expect(specs([root(null, ['test/setup.ts', 'src/tax.ts']), ...own.slice(1)])).toEqual([]);
   });
 });

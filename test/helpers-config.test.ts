@@ -175,6 +175,29 @@ describe('createJestGatesConfig', () => {
     }
   });
 
+  it('measures only the gate named by TEST_GATES_MEASURE', () => {
+    const dir = twoGates();
+    process.env.TEST_GATES_EXCLUDE_SPECS = JSON.stringify(['src/rate.test.ts']);
+    process.env.TEST_GATES_EXCLUDE_SPEC = 'src/age.spec.ts';
+    process.env.TEST_GATES_MEASURE = 'src/age.ts';
+    try {
+      const config = createJestGatesConfig({ rootDir: dir });
+      expect(config.testMatch).toEqual(['<rootDir>/__test_gates_no_spec_left__']);
+      expect(config.collectCoverageFrom).toEqual(['<rootDir>/src/age.ts']);
+      expect(config.coverageThreshold).toEqual({ [path.join(dir, 'src/age.ts')]: FULL });
+      process.env.TEST_GATES_MEASURE = '';
+      expect(createJestGatesConfig({ rootDir: dir }).collectCoverageFrom).toHaveLength(2);
+      process.env.TEST_GATES_MEASURE = 'src/gone.ts';
+      expect(() => createJestGatesConfig({ rootDir: dir })).toThrow(
+        'TEST_GATES_MEASURE names src/gone.ts, which is no gate of test-gates.json'
+      );
+    } finally {
+      delete process.env.TEST_GATES_EXCLUDE_SPECS;
+      delete process.env.TEST_GATES_EXCLUDE_SPEC;
+      delete process.env.TEST_GATES_MEASURE;
+    }
+  });
+
   it('never leaves testMatch empty: Jest would run every test of the project', () => {
     const dir = validProject();
     process.env.TEST_GATES_EXCLUDE_SPEC = 'src/age.spec.ts';
@@ -283,6 +306,19 @@ describe('createVitestGatesConfig', () => {
       expect(config.test.coverage.include).toEqual(['src/age.ts', 'src/rate.ts']);
     } finally {
       delete process.env.TEST_GATES_EXCLUDE_SPEC;
+    }
+  });
+  it('measures only the gate named by TEST_GATES_MEASURE', () => {
+    const dir = twoGates();
+    process.env.TEST_GATES_MEASURE = 'src/rate.ts';
+    try {
+      const config = createVitestGatesConfig({ rootDir: dir }) as {
+        test: { include: string[]; coverage: { include: string[] } };
+      };
+      expect(config.test.include).toEqual(['src/age.spec.ts', 'src/rate.test.ts']);
+      expect(config.test.coverage.include).toEqual(['src/rate.ts']);
+    } finally {
+      delete process.env.TEST_GATES_MEASURE;
     }
   });
 });
