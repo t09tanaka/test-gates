@@ -467,6 +467,46 @@ export function jobsPlan(input: {
   };
 }
 
+/**
+ * The specs the negative control of a gate has to run, or null when it has to run every spec
+ * but the gate's own.
+ *
+ * Only a spec that loads the gate can execute it, so the specs that do not leave its coverage
+ * as it is, and leaving them out does not change the verdict. A spec that may load it counts
+ * as one that does: one whose imports cannot all be followed, or among whose files one loads a
+ * module whose name is computed. Every spec runs when the files the gate config names (a setup
+ * file runs with every spec, and only when some spec runs) load the gate or may load it.
+ *
+ * @param input.gate The path of the gate, as test-gates.json writes it.
+ * @param input.spec Its spec, which the control leaves out.
+ * @param input.files Every file of the roots (see LoadedFile).
+ * @param input.roots What each spec, and the gate config, loads (see LoadRoot).
+ * @returns The specs in the order of `roots`.
+ */
+export function controlSpecs(input: {
+  gate: string;
+  spec: string;
+  files: LoadedFile[];
+  roots: LoadRoot[];
+}): string[] | null {
+  const byPath = new Map(input.files.map((file) => [file.path, file]));
+  const gate = withoutDots(input.gate);
+  const mayLoad = (root: LoadRoot) =>
+    root.lost !== null ||
+    root.files.includes(gate) ||
+    root.files.some((name) => {
+      const file = byPath.get(name);
+      return file === undefined || loadsComputed(file.source);
+    });
+  if (input.roots.some((root) => root.spec === null && mayLoad(root))) {
+    return null;
+  }
+  return input.roots.flatMap((root) =>
+    // (What the gate config names never comes this far: it loads nothing it could.)
+    root.spec === input.spec || !mayLoad(root) ? [] : [root.spec as string]
+  );
+}
+
 // Words a gate run prints when something went wrong besides a threshold (a failed, skipped or
 // timed-out test, an error, a process that was lost), in lower case.
 const TROUBLE = [
@@ -518,14 +558,24 @@ function plain(line: string): string {
 }
 
 // The two lines in which each runner sums up a run, and how they read when every spec file and
-// every test passed and none was skipped.
-const SUMMARY: Record<Runner, { files: string; tests: string; all: (count: string) => string }> = {
+// every test passed and none was skipped; and the line it prints instead when there was no spec
+// file to run (the helpers set passWithNoTests).
+const SUMMARY: Record<
+  Runner,
+  { files: string; tests: string; all: (count: string) => string; none: string }
+> = {
   jest: {
     files: 'Test Suites:',
     tests: 'Tests:',
     all: (count) => `${count} passed, ${count} total`,
+    none: 'No tests found, exiting with code 0',
   },
-  vitest: { files: 'Test Files', tests: 'Tests', all: (count) => `${count} passed (${count})` },
+  vitest: {
+    files: 'Test Files',
+    tests: 'Tests',
+    all: (count) => `${count} passed (${count})`,
+    none: 'No test files found, exiting with code 0',
+  },
 };
 
 /**
@@ -534,8 +584,9 @@ const SUMMARY: Record<Runner, { files: string; tests: string; all: (count: strin
  * like a control that held. So more is asked than of a run on its own:
  *
  * - the control held (judgeSelfcheck) and the process ended by itself;
- * - the runner sums the run up as: every spec file but the one left out, all passed, and every
- *   test passed (a run with a reporter that prints no such lines is not taken);
+ * - the runner sums the run up as: every spec file the run was to run, all passed, and every
+ *   test passed (a run with a reporter that prints no such lines is not taken); or, for a run
+ *   of no spec file, it says that there was none and sums nothing up;
  * - every threshold the run reports is that of this gate and of no other;
  * - no other line speaks of a failure.
  *
@@ -543,7 +594,7 @@ const SUMMARY: Record<Runner, { files: string; tests: string; all: (count: strin
  *
  * @param input.held Whether judgeSelfcheck takes the run as a control that held.
  * @param input.signal The signal that ended the process, or null.
- * @param input.specs Number of spec files the run has to report: all but the one left out.
+ * @param input.specs Number of spec files the run has to report: those it was to run.
  * @param input.others Paths of the other gates.
  * @param input.names Paths that are not read as words of the runner: a gate may be called
  *   `errors.ts`. The longest first.
@@ -570,7 +621,12 @@ export function cleanHold(input: {
   // (`Tests` also begins the line of the files of Vitest: `Test Files` does not begin with it.)
   const tests = after(summary.tests);
   const count = (tests[0] ?? '').split(' ')[0] as string;
-  if (
+  if (input.specs === 0) {
+    // A run of no spec file sums nothing up: it says that there was none, and nothing else ran.
+    if (files.length !== 0 || tests.length !== 0 || !lines.includes(summary.none)) {
+      return false;
+    }
+  } else if (
     files.length !== 1 ||
     files[0] !== summary.all(String(input.specs)) ||
     tests.length !== 1 ||

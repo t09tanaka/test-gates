@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { gateSpecs, loadGates, NO_SPEC_PATTERN } from './load.js';
+import { gateSpecs, loadGates, measuredGates, NO_SPEC_PATTERN } from './load.js';
 import { FULL_COVERAGE, resolveRootDir } from './shared.js';
 import { TOUCH_ENV, vitestProviderFile } from './touch.js';
 
@@ -66,7 +66,7 @@ export function createVitestGatesConfig(options: VitestGatesOptions = {}): Recor
             }
           : {}),
         enabled: true,
-        include: manifest.gates.map((gate) => gate.path),
+        include: measuredGates(manifest).map((gate) => gate.path),
         thresholds: { perFile: true, ...FULL_COVERAGE },
       },
     },

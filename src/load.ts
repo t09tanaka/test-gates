@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MANIFEST_FILE, ManifestError, parseManifest } from './core/manifest.js';
 import { resolveSettings, SettingsError } from './core/settings.js';
-import { excludedSpecs } from './core/selfcheck.js';
+import { excludedSpecs, MEASURE_ENV } from './core/selfcheck.js';
 import { specCandidatesFor } from './core/spec-path.js';
 import type { Candidate, Gate, ResolvedSettings, Violation } from './core/types.js';
 import { existsExact, type Listing } from './fs.js';
@@ -106,6 +106,28 @@ export function gateSpecs(
   return manifest.gates
     .map((gate) => gate.spec)
     .filter((spec): spec is string => spec !== null && !excluded.includes(spec));
+}
+
+/**
+ * Gates the gate run measures: every gate, or the one `test-gates selfcheck` names through
+ * TEST_GATES_MEASURE.
+ * @throws when that names no gate: a run that measures nothing must not look like a control.
+ */
+export function measuredGates(
+  manifest: LoadedManifest,
+  env: Record<string, string | undefined> = process.env
+): LoadedManifest['gates'] {
+  const only = env[MEASURE_ENV];
+  if (only === undefined || only === '') {
+    return manifest.gates;
+  }
+  const found = manifest.gates.filter((gate) => gate.path === only);
+  if (found.length === 0) {
+    throw new Error(
+      `test-gates: ${MEASURE_ENV} names ${only}, which is no gate of ${MANIFEST_FILE}`
+    );
+  }
+  return found;
 }
 
 /**

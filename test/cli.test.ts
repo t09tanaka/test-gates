@@ -1319,17 +1319,21 @@ describe('test-gates selfcheck', () => {
       "const path = require('node:path');",
       "const { gates } = JSON.parse(fs.readFileSync('test-gates.json', 'utf8'));",
       "const spec = (gate) => gate.path.replace(/\\.ts$/, '.spec.ts');",
-      'const { TEST_GATES_TOUCH_DIR: touch, TEST_GATES_EXCLUDE_SPECS: all, TEST_GATES_EXCLUDE_SPEC: one } = process.env;',
+      'const { TEST_GATES_TOUCH_DIR: touch, TEST_GATES_EXCLUDE_SPECS: all, TEST_GATES_EXCLUDE_SPEC: one, TEST_GATES_MEASURE: measure } = process.env;',
       // A run next to others is told to leave the cache of the runner alone.
       "const at = process.argv.includes('--no-cache');",
-      "fs.appendFileSync('runs.log', `${touch ? 'notes' : all ? `all ${all}` : `one ${one}`}${at ? ' at once' : ''}\\n`);",
+      // A control that runs only the specs that load its gate is logged as one that leaves out
+      // its spec, and what it was told goes to measure.log.
+      "fs.appendFileSync('runs.log', `${touch ? 'notes' : all && !measure ? `all ${all}` : `one ${one}`}${at ? ' at once' : ''}\\n`);",
+      "if (measure) fs.appendFileSync('measure.log', `${measure} without ${all}\\n`);",
       "if (at) fs.appendFileSync('at-once.log', `${process.argv.slice(2).join(' ')}\\n`);",
       "const named = (file) => fs.existsSync(file) && one === fs.readFileSync(file, 'utf8');",
       // For the gate named in noisy.txt, a run next to others also reports a failed test; for
       // the one in skipped.txt a skipped test; for the one in quiet.txt it does not sum up.
       "if (at && named('noisy.txt')) console.log(' FAIL  src/toll.spec.ts');",
-      'const ran = gates.length - 1;',
-      "if (!touch && !all && !(at && named('quiet.txt'))) console.log(` Test Files  ${ran} passed (${ran})\\n      Tests  ${ran} passed${at && named('skipped.txt') ? ' | 1 skipped' : ''} (${ran})`);",
+      'const ran = gates.length - 1 - (measure ? JSON.parse(all).length : 0);',
+      "const summed = ` Test Files  ${ran} passed (${ran})\\n      Tests  ${ran} passed${at && named('skipped.txt') ? ' | 1 skipped' : ''} (${ran})`;",
+      "if (!touch && (!all || measure) && !(at && named('quiet.txt'))) console.log(ran === 0 && !(at && named('skipped.txt')) ? 'No test files found, exiting with code 0' : summed);",
       "const shy = fs.existsSync('shy.txt') ? fs.readFileSync('shy.txt', 'utf8') : '';",
       'if (touch) {',
       "  const text = (name) => (fs.existsSync(name) ? fs.readFileSync(name, 'utf8') : '');",
@@ -1351,10 +1355,10 @@ describe('test-gates selfcheck', () => {
       "  fs.writeFileSync(path.join(touch, 'coverage/coverage-final.json'), JSON.stringify(total));",
       "  process.exit(fs.existsSync('red.txt') ? 1 : 0);",
       '}',
-      'const left = all ? JSON.parse(all) : [one];',
-      'for (const gate of gates) {',
+      'const left = all && !measure ? JSON.parse(all) : [one];',
+      'for (const gate of gates.filter((gate) => !measure || gate.path === measure)) {',
       "  const shyAlone = fs.existsSync('shy-alone.txt') ? fs.readFileSync('shy-alone.txt', 'utf8') : '';",
-      '  if (left.includes(spec(gate)) && !(all && gate.path === shy) && gate.path !== shyAlone) {',
+      '  if (left.includes(spec(gate)) && !(all && !measure && gate.path === shy) && gate.path !== shyAlone) {',
       '    console.error(`ERROR: Coverage for lines (0%) does not meet global threshold (100%) for ${gate.path}`);',
       '    process.exitCode = 1;',
       '  }',
@@ -1574,6 +1578,106 @@ describe('test-gates selfcheck', () => {
         `test-gates selfcheck: one negative control at a time (${reason})\n`;
       const COMMAND = (stray: string) =>
         `the gate command is not known to keep runs at the same time apart: only jest or "vitest run" with --config and options for the number of workers is (found: ${stray})`;
+
+      it('follows a re-export: a spec that loads a gate through a barrel file runs in its control', () => {
+        const dir = asVitest({
+          'src/index.ts': "export * from './tax';\nexport { value as toll } from './toll';\n",
+          'src/fee.spec.ts': "import { value } from './index';\nit('x', () => {});\n",
+        });
+        expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
+        const measured = fs.readFileSync(path.join(dir, 'measure.log'), 'utf8');
+        for (const gate of ['tax', 'toll']) {
+          expect(measured).toContain(
+            `src/${gate}.ts without ${JSON.stringify(
+              names
+                .filter((name) => name !== gate && name !== 'fee')
+                .map((name) => `src/${name}.spec.ts`)
+            )}`
+          );
+        }
+      });
+
+      it('runs, for each control, only the specs that load its gate, and measures only that gate', () => {
+        const dir = asVitest({
+          'src/fee.spec.ts': "import { value } from './tax';\nit('x', () => {});\n",
+        });
+        const measured = () =>
+          fs.existsSync(path.join(dir, 'measure.log'))
+            ? fs.readFileSync(path.join(dir, 'measure.log'), 'utf8').trim().split('\n').sort()
+            : [];
+        const without = (gate: string, kept: string[]) =>
+          `src/${gate}.ts without ${JSON.stringify(
+            names
+              .filter((name) => name !== gate && !kept.includes(name))
+              .map((name) => `src/${name}.spec.ts`)
+          )}`;
+        const EXPECTED = [
+          without('age', []),
+          without('fee', []),
+          without('rate', []),
+          // The spec of fee loads tax.
+          without('tax', ['fee']),
+          without('toll', []),
+        ];
+        for (const jobs of ['1', '3']) {
+          expect(testGates(['selfcheck', '--jobs', jobs, '--dir', dir])).toEqual({
+            status: 0,
+            stdout: OK,
+            stderr: '',
+          });
+          expect(measured()).toEqual(EXPECTED);
+          fs.rmSync(path.join(dir, 'measure.log'));
+        }
+        // A setup file that loads a gate runs with every spec, and only when some spec runs: the
+        // control of that gate runs every spec but its own.
+        write(dir, {
+          'vitest.gates.config.ts':
+            "export default createVitestGatesConfig({ test: { setupFiles: ['./test/setup.ts'] } });\n",
+          'test/setup.ts': "import '../src/age';\n",
+        });
+        expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
+        expect(measured()).toEqual(EXPECTED.filter((line) => !line.startsWith('src/age.ts')));
+        fs.rmSync(path.join(dir, 'measure.log'));
+        // So does the control of a gate that a mock file of a package loads: Jest puts it in for
+        // any spec that imports the package.
+        write(dir, { '__mocks__/some-package.ts': "import '../src/rate';\n" });
+        expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
+        expect(measured()).toEqual(EXPECTED.filter((line) => !/^src\/(?:age|rate)\.ts/.test(line)));
+        fs.rmSync(path.join(dir, 'measure.log'));
+        fs.rmSync(path.join(dir, '__mocks__'), { recursive: true });
+        // And every control, when the gate command has more than the runner, its config and the
+        // number of workers (--setupFiles adds files to every run), or Node loads something first.
+        expect(
+          testGates([
+            'selfcheck',
+            '--dir',
+            dir,
+            '--',
+            'vitest',
+            'run',
+            '--config',
+            'vitest.gates.config.ts',
+            '--setupFiles=./test/more.ts',
+          ]).status
+        ).toBe(0);
+        expect(fs.existsSync(path.join(dir, 'measure.log'))).toBe(false);
+        write(dir, { 'test/more.cjs': '' });
+        expect(
+          testGates(['selfcheck', '--dir', dir], {
+            env: { ...process.env, NODE_OPTIONS: `--require ${path.join(dir, 'test/more.cjs')}` },
+          }).status
+        ).toBe(0);
+        expect(fs.existsSync(path.join(dir, 'measure.log'))).toBe(false);
+        // So does every control when the setup file may load anything.
+        write(dir, { 'test/setup.ts': 'const load = (name) => require(name);\nvoid load;\n' });
+        expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
+        expect(measured()).toEqual([]);
+        // And with a gate config that does not use the helper.
+        write(dir, { 'vitest.gates.config.ts': 'export default {};\n' });
+        expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
+        expect(measured()).toEqual([]);
+        expect(runs(dir).slice(-5)).toEqual(alone);
+      });
 
       it('runs the controls at the same time, each line of runs in a directory of its own, and prints what one at a time prints', () => {
         const dir = asVitest();

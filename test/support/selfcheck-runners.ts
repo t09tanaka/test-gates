@@ -383,6 +383,10 @@ export function jobsTests(only: 'vitest' | 'jest'): void {
                 dialect.specHead +
                 dialect.use(['price'], 'victim') +
                 dialect.use([dialect.ext === 'ts' ? 'price as own' : 'price: own'], 'attacker') +
+                // Loaded only, so that the control of each of them runs this spec too (each
+                // control runs the specs that load its gate) and wants the lock, without covering
+                // more of them than their top level.
+                ['one', 'two', 'three'].map((name) => dialect.load(name)).join('') +
                 (dialect.ext === 'ts'
                   ? "import { give, hold, take } from 'lock-fixture';\n"
                   : "const { give, hold, take } = require('lock-fixture');\n") +

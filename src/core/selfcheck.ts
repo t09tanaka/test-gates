@@ -10,6 +10,13 @@ export const EXCLUDE_ENV = 'TEST_GATES_EXCLUDE_SPEC';
 export const EXCLUDE_ALL_ENV = 'TEST_GATES_EXCLUDE_SPECS';
 
 /**
+ * The path of the one gate a run measures, as test-gates.json writes it. Set in a negative
+ * control that runs only the specs that load its gate (see controlSpecs): the gates of the specs
+ * it leaves out would fall below 100% for that reason alone and say so.
+ */
+export const MEASURE_ENV = 'TEST_GATES_MEASURE';
+
+/**
  * The specs a gate run has to leave out, from both variables.
  * @throws when EXCLUDE_ALL_ENV is not a JSON list of strings: a run that leaves out the wrong
  *   specs must not look like a negative control.

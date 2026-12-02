@@ -4,6 +4,7 @@ import {
   EXCLUDE_ENV,
   excludedSpecs,
   judgeSelfcheck,
+  MEASURE_ENV,
   accountedFor,
   minorOf,
   planControls,
@@ -255,6 +256,10 @@ describe('shard assignment shared by selfcheck and mutation', () => {
 describe('excludedSpecs', () => {
   it('names the variable for several specs', () => {
     expect(EXCLUDE_ALL_ENV).toBe('TEST_GATES_EXCLUDE_SPECS');
+  });
+
+  it('names the variable for the one gate to measure', () => {
+    expect(MEASURE_ENV).toBe('TEST_GATES_MEASURE');
   });
 
   it('leaves nothing out when neither variable is set, or both are empty', () => {

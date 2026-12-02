@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { gateSpecs, loadGates, NO_SPEC_PATTERN } from './load.js';
+import { gateSpecs, loadGates, measuredGates, NO_SPEC_PATTERN } from './load.js';
 import { FULL_COVERAGE, resolveRootDir } from './shared.js';
 import { jestReporterFile, TOUCH_ENV } from './touch.js';
 
@@ -26,6 +26,7 @@ export function createJestGatesConfig(options: JestGatesOptions = {}): Record<st
   const rootDir = resolveRootDir(rootDirOption);
   const manifest = loadGates(rootDir);
   const specs = gateSpecs(manifest);
+  const measured = measuredGates(manifest);
 
   return {
     testEnvironment: 'node',
@@ -59,9 +60,9 @@ export function createJestGatesConfig(options: JestGatesOptions = {}): Record<st
     passWithNoTests: true,
     collectCoverage: true,
     coverageProvider: 'babel',
-    collectCoverageFrom: manifest.gates.map((gate) => `<rootDir>/${gate.path}`),
+    collectCoverageFrom: measured.map((gate) => `<rootDir>/${gate.path}`),
     coverageThreshold: Object.fromEntries(
-      manifest.gates.map((gate) => [path.join(rootDir, gate.path), { ...FULL_COVERAGE }])
+      measured.map((gate) => [path.join(rootDir, gate.path), { ...FULL_COVERAGE }])
     ),
   };
 }
