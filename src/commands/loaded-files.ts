@@ -111,19 +111,20 @@ export function installed(specifier: string, from: string): boolean {
  *
  * @param configFile The gate config, relative to the subproject; null when it is not known.
  * @returns `files`: each file once. `roots`: a root for the spec of every gate, and one for the
- *   files the gate config names, each with every file it loads.
+ *   files the gate config names, each with every file it loads. `mocks`: the files of every
+ *   `__mocks__` directory (see mockFiles) with every file they load.
  */
 export function loadedFiles(
   manifest: LoadedManifest,
   configFile: string | null
-): { files: LoadedFile[]; roots: LoadRoot[] } {
+): { files: LoadedFile[]; roots: LoadRoot[]; mocks: LoadRoot } {
   return resolving(() => loadedFilesNow(manifest, configFile));
 }
 
 function loadedFilesNow(
   manifest: LoadedManifest,
   configFile: string | null
-): { files: LoadedFile[]; roots: LoadRoot[] } {
+): { files: LoadedFile[]; roots: LoadRoot[]; mocks: LoadRoot } {
   const aliases = manifest.settings.importAliases;
   const relative = (file: string) => path.relative(manifest.dir, file).split(path.sep).join('/');
   const target = (specifier: string, from: string): string[] => {
@@ -250,5 +251,29 @@ function loadedFilesNow(
     closure(null, [...named]),
     ...specs.map((spec) => closure(spec, [path.join(manifest.dir, spec)])),
   ];
-  return { files: [...known.values()].map((visited) => visited.file), roots };
+  const mocks = closure(null, mockFiles(manifest.dir));
+  return { files: [...known.values()].map((visited) => visited.file), roots, mocks };
+}
+
+/**
+ * The scripts in every `__mocks__` directory of the subproject, outside of `node_modules` and of
+ * directories whose name starts with a dot. Jest puts one in for a package that a spec imports
+ * without the spec naming it, so what such a file loads is not in the text of the spec.
+ */
+function mockFiles(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (at: string, inMocks: boolean) => {
+    for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+      const file = path.join(at, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && !entry.name.startsWith('.')) {
+          walk(file, inMocks || entry.name === '__mocks__');
+        }
+      } else if (inMocks && SCRIPT.test(entry.name)) {
+        found.push(file);
+      }
+    }
+  };
+  walk(dir, false);
+  return found;
 }

@@ -1638,6 +1638,36 @@ describe('test-gates selfcheck', () => {
         expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
         expect(measured()).toEqual(EXPECTED.filter((line) => !line.startsWith('src/age.ts')));
         fs.rmSync(path.join(dir, 'measure.log'));
+        // So does the control of a gate that a mock file of a package loads: Jest puts it in for
+        // any spec that imports the package.
+        write(dir, { '__mocks__/some-package.ts': "import '../src/rate';\n" });
+        expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
+        expect(measured()).toEqual(EXPECTED.filter((line) => !/^src\/(?:age|rate)\.ts/.test(line)));
+        fs.rmSync(path.join(dir, 'measure.log'));
+        fs.rmSync(path.join(dir, '__mocks__'), { recursive: true });
+        // And every control, when the gate command has more than the runner, its config and the
+        // number of workers (--setupFiles adds files to every run), or Node loads something first.
+        expect(
+          testGates([
+            'selfcheck',
+            '--dir',
+            dir,
+            '--',
+            'vitest',
+            'run',
+            '--config',
+            'vitest.gates.config.ts',
+            '--setupFiles=./test/more.ts',
+          ]).status
+        ).toBe(0);
+        expect(fs.existsSync(path.join(dir, 'measure.log'))).toBe(false);
+        write(dir, { 'test/more.cjs': '' });
+        expect(
+          testGates(['selfcheck', '--dir', dir], {
+            env: { ...process.env, NODE_OPTIONS: `--require ${path.join(dir, 'test/more.cjs')}` },
+          }).status
+        ).toBe(0);
+        expect(fs.existsSync(path.join(dir, 'measure.log'))).toBe(false);
         // So does every control when the setup file may load anything.
         write(dir, { 'test/setup.ts': 'const load = (name) => require(name);\nvoid load;\n' });
         expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);

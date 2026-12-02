@@ -370,14 +370,20 @@ export async function runSelfcheck(
   const single = targets.filter((gate) => gate.spec !== null && gate.existingSpecs.length === 1);
 
   // What the gate config and every spec load, as far as their text shows; null when it is not
-  // known. Only with a gate config that uses the helper: one put together otherwise may run
-  // setup files that cannot be seen from here.
+  // known. Only with a gate command of nothing but the runner, its config and the number of
+  // workers (an option such as --setupFiles adds files to every run), nothing that Node loads
+  // first, and a gate config that uses the helper: one put together otherwise may run setup
+  // files that cannot be seen from here.
   const configFile = gateConfigFile(args);
   const configText = gateConfigSource(manifest, args);
   let graph: ReturnType<typeof loadedFiles> | null = null;
   if (
     configFile !== null &&
     single.length > 0 &&
+    'runner' in knownCommand(program, args) &&
+    !/(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)\b/.test(
+      process.env.NODE_OPTIONS ?? ''
+    ) &&
     ['createJestGatesConfig', 'createVitestGatesConfig'].some(
       (helper) => configText?.includes(helper) === true
     )
@@ -395,13 +401,21 @@ export async function runSelfcheck(
   // in it runs every spec but its own.
   const narrowed = new Map<string, string[]>();
   for (const gate of graph === null ? [] : single) {
+    const { files, roots, mocks } = graph as NonNullable<typeof graph>;
+    // A mock file is put in for any spec that imports its package: it counts as what the gate
+    // config names.
     const specs = controlSpecs({
       gate: gate.path,
       spec: gate.spec as string,
-      ...(graph as NonNullable<typeof graph>),
+      files,
+      roots: [...roots, mocks],
     });
     if (specs !== null) {
-      narrowed.set(gate.path, specs);
+      // Only specs the gate run knows of: those of gates with a single spec.
+      narrowed.set(
+        gate.path,
+        specs.filter((spec) => allSpecs.includes(spec))
+      );
     }
   }
   // What tells the gate run of a control which specs to run and which gates to measure.

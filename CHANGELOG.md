@@ -4,7 +4,7 @@
 
 ### Changed
 
-- `selfcheck` runs, for the control of each gate, only the specs that load that gate, and measures only that gate. The others cannot execute it, so the verdict stays the same; for a gate that only its own spec loads, the control now runs no spec at all. Every spec but the gate's own runs as before when the gate config does not use a helper, when its setup files load the gate or may load it, or when a spec's imports cannot all be followed (such a spec is always run). The gate to measure arrives in the new environment variable `TEST_GATES_MEASURE`, which the config helpers read.
+- `selfcheck` runs, for the control of each gate, only the specs that load that gate, and measures only that gate. The others cannot execute it, so the verdict stays the same; for a gate that only its own spec loads, the control now runs no spec at all. Every spec but the gate's own runs as before when the gate config does not use a helper, when the gate command has more than the runner, `--config` and the number of workers, when `NODE_OPTIONS` loads something first, or when its setup files or a file in a `__mocks__` directory load the gate or may load it. A spec whose imports cannot all be followed is always run. The gate to measure arrives in the new environment variable `TEST_GATES_MEASURE`, which the config helpers read.
 
 ## 0.5.2
 
