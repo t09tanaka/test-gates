@@ -1579,6 +1579,24 @@ describe('test-gates selfcheck', () => {
       const COMMAND = (stray: string) =>
         `the gate command is not known to keep runs at the same time apart: only jest or "vitest run" with --config and options for the number of workers is (found: ${stray})`;
 
+      it('follows a re-export: a spec that loads a gate through a barrel file runs in its control', () => {
+        const dir = asVitest({
+          'src/index.ts': "export * from './tax';\nexport { value as toll } from './toll';\n",
+          'src/fee.spec.ts': "import { value } from './index';\nit('x', () => {});\n",
+        });
+        expect(testGates(['selfcheck', '--dir', dir]).status).toBe(0);
+        const measured = fs.readFileSync(path.join(dir, 'measure.log'), 'utf8');
+        for (const gate of ['tax', 'toll']) {
+          expect(measured).toContain(
+            `src/${gate}.ts without ${JSON.stringify(
+              names
+                .filter((name) => name !== gate && name !== 'fee')
+                .map((name) => `src/${name}.spec.ts`)
+            )}`
+          );
+        }
+      });
+
       it('runs, for each control, only the specs that load its gate, and measures only that gate', () => {
         const dir = asVitest({
           'src/fee.spec.ts': "import { value } from './tax';\nit('x', () => {});\n",
